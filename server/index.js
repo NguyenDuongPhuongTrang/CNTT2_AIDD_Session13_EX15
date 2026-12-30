@@ -33,6 +33,8 @@ const MIME_TYPES = {
   '.txt': 'text/plain; charset=utf-8',
 };
 
+const isPlainObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
+
 const send = (response, status, body) => {
   response.writeHead(status, {'content-type': 'application/json; charset=utf-8'});
   response.end(JSON.stringify(body));
@@ -124,8 +126,11 @@ createServer(async (request, response) => {
     for await (const chunk of request) raw += chunk;
     let body;
     try {
-      body = JSON.parse(raw) || {};
+      body = JSON.parse(raw);
     } catch {
+      return send(response, 400, {error: 'Dữ liệu không hợp lệ'});
+    }
+    if (!isPlainObject(body)) {
       return send(response, 400, {error: 'Dữ liệu không hợp lệ'});
     }
     const {
@@ -224,7 +229,10 @@ createServer(async (request, response) => {
       } catch {
         return send(response, 400, {error: 'Dữ liệu không hợp lệ'});
       }
-      if (parsed?.scope === 'following') scope = 'following';
+      if (!isPlainObject(parsed)) {
+        return send(response, 400, {error: 'Dữ liệu không hợp lệ'});
+      }
+      if (parsed.scope === 'following') scope = 'following';
     }
 
     const existing = db
@@ -268,8 +276,11 @@ createServer(async (request, response) => {
     for await (const chunk of request) raw += chunk;
     let payload;
     try {
-      payload = (raw.trim() && JSON.parse(raw)) || {};
+      payload = raw.trim() ? JSON.parse(raw) : {};
     } catch {
+      return send(response, 400, {error: 'Dữ liệu không hợp lệ'});
+    }
+    if (!isPlainObject(payload)) {
       return send(response, 400, {error: 'Dữ liệu không hợp lệ'});
     }
 
