@@ -33,7 +33,43 @@ const MIME_TYPES = {
   '.txt': 'text/plain; charset=utf-8',
 };
 
+const MAX_BODY_BYTES = 64 * 1024;
+const MAX_OWNER_LENGTH = 100;
+const MAX_TITLE_LENGTH = 200;
+
 const isPlainObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
+
+async function readJsonBody(request, {allowEmpty = false, maxBytes = MAX_BODY_BYTES} = {}) {
+  const chunks = [];
+  let totalBytes = 0;
+
+  for await (const chunk of request) {
+    const buffer = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+    totalBytes += buffer.length;
+    if (totalBytes > maxBytes) {
+      return {ok: false, status: 413, error: 'Dữ liệu gửi lên quá lớn'};
+    }
+    chunks.push(buffer);
+  }
+
+  const raw = Buffer.concat(chunks).toString('utf8');
+  if (allowEmpty && raw.trim() === '') {
+    return {ok: true, data: {}};
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return {ok: false, status: 400, error: 'Dữ liệu không hợp lệ'};
+  }
+
+  if (!isPlainObject(parsed)) {
+    return {ok: false, status: 400, error: 'Dữ liệu không hợp lệ'};
+  }
+
+  return {ok: true, data: parsed};
+}
 
 const send = (response, status, body) => {
   response.writeHead(status, {'content-type': 'application/json; charset=utf-8'});
@@ -122,17 +158,11 @@ createServer(async (request, response) => {
   }
 
   if (request.method === 'POST' && url.pathname === '/api/bookings') {
-    let raw = '';
-    for await (const chunk of request) raw += chunk;
-    let body;
-    try {
-      body = JSON.parse(raw);
-    } catch {
-      return send(response, 400, {error: 'Dữ liệu không hợp lệ'});
+    const parsedBody = await readJsonBody(request);
+    if (!parsedBody.ok) {
+      return send(response, parsedBody.status, {error: parsedBody.error});
     }
-    if (!isPlainObject(body)) {
-      return send(response, 400, {error: 'Dữ liệu không hợp lệ'});
-    }
+    const body = parsedBody.data;
     const {
       roomId,
       owner,
@@ -150,6 +180,9 @@ createServer(async (request, response) => {
     const room = db.prepare('SELECT id FROM rooms WHERE id = ?').get(Number(roomId) || 0);
     if (!room || !isFilled(owner) || !isFilled(title) || !isValidDate || !isValidTimeRange(startTime, endTime)) {
       return send(response, 400, {error: 'Thông tin chưa hợp lệ'});
+    }
+    if (owner.trim().length > MAX_OWNER_LENGTH || title.trim().length > MAX_TITLE_LENGTH) {
+      return send(response, 400, {error: 'Tên người đặt tối đa 100 ký tự và tiêu đề tối đa 200 ký tự'});
     }
 
     const clashStmt = db.prepare(
@@ -219,21 +252,11 @@ createServer(async (request, response) => {
   const cancelMatch = url.pathname.match(/^\/api\/bookings\/(\d+)\/cancel$/);
   if ((request.method === 'PATCH' || request.method === 'POST') && cancelMatch) {
     const bookingId = Number(cancelMatch[1]);
-    let raw = '';
-    for await (const chunk of request) raw += chunk;
-    let scope = 'single';
-    if (raw.trim()) {
-      let parsed;
-      try {
-        parsed = JSON.parse(raw);
-      } catch {
-        return send(response, 400, {error: 'Dữ liệu không hợp lệ'});
-      }
-      if (!isPlainObject(parsed)) {
-        return send(response, 400, {error: 'Dữ liệu không hợp lệ'});
-      }
-      if (parsed.scope === 'following') scope = 'following';
+    const parsedBody = await readJsonBody(request, {allowEmpty: true});
+    if (!parsedBody.ok) {
+      return send(response, parsedBody.status, {error: parsedBody.error});
     }
+    const scope = parsedBody.data.scope === 'following' ? 'following' : 'single';
 
     const existing = db
       .prepare('SELECT id, status, series_id AS seriesId, date, start_time AS startTime FROM bookings WHERE id = ?')
@@ -272,17 +295,11 @@ createServer(async (request, response) => {
   const rescheduleMatch = url.pathname.match(/^\/api\/bookings\/(\d+)\/reschedule$/);
   if (request.method === 'PATCH' && rescheduleMatch) {
     const bookingId = Number(rescheduleMatch[1]);
-    let raw = '';
-    for await (const chunk of request) raw += chunk;
-    let payload;
-    try {
-      payload = raw.trim() ? JSON.parse(raw) : {};
-    } catch {
-      return send(response, 400, {error: 'Dữ liệu không hợp lệ'});
+    const parsedBody = await readJsonBody(request, {allowEmpty: true});
+    if (!parsedBody.ok) {
+      return send(response, parsedBody.status, {error: parsedBody.error});
     }
-    if (!isPlainObject(payload)) {
-      return send(response, 400, {error: 'Dữ liệu không hợp lệ'});
-    }
+    const payload = parsedBody.data;
 
     const {startTime, endTime} = payload;
     if (!isValidTimeRange(startTime, endTime)) {
